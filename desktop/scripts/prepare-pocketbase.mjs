@@ -1,69 +1,41 @@
-import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { archiveSha256, matchesPocketBaseRelease, sha256, version } from "../pocketbase-release.mjs";
 
-const VERSION = "0.39.6";
-const ARCHIVE = `pocketbase_${VERSION}_windows_amd64.zip`;
-const RELEASE_ROOT = `https://github.com/pocketbase/pocketbase/releases/download/v${VERSION}`;
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const destination = path.resolve(scriptDir, "..", "pocketbase");
-const archivePath = path.join(destination, ARCHIVE);
-const executablePath = path.join(destination, "pocketbase.exe");
-const markerPath = path.join(destination, ".prepared-version.json");
+const archive = `pocketbase_${version}_windows_amd64.zip`;
+const url = `https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v${version}/${archive}`;
+const destination = fileURLToPath(new URL("../pocketbase/", import.meta.url));
+const executable = path.join(destination, "pocketbase.exe");
 
-async function download(url) {
-  const response = await fetch(url, { redirect: "follow" });
-  if (!response.ok) throw new Error(`No se pudo descargar ${url}: HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
-}
+async function download() {
+  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  if (!response.ok) throw new Error(`No se pudo descargar ${archive}: HTTP ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (sha256(bytes) !== archiveSha256) throw new Error(`SHA-256 incorrecto para ${archive}.`);
 
-function sha256(buffer) {
-  return createHash("sha256").update(buffer).digest("hex");
-}
-
-async function extractArchive(archiveFile, targetDirectory) {
-  await new Promise((resolve, reject) => {
-    const child = spawn("tar.exe", ["-xf", archiveFile, "-C", targetDirectory], { windowsHide: true, stdio: "inherit" });
-    child.once("error", reject);
-    child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`tar.exe finalizo con codigo ${code}`))));
-  });
-}
-
-async function alreadyPrepared() {
-  if (!existsSync(executablePath) || !existsSync(markerPath)) return false;
+  // Conservar la versión anterior hasta verificar el reemplazo completo.
+  const staging = await mkdtemp(path.join(destination, ".prepare-"));
   try {
-    const marker = JSON.parse(await readFile(markerPath, "utf8"));
-    return marker.version === VERSION && marker.archive === ARCHIVE && /^[a-f0-9]{64}$/.test(marker.sha256);
-  } catch {
-    return false;
+    const zip = path.join(staging, archive);
+    await writeFile(zip, bytes);
+    await promisify(execFile)("tar.exe", ["-xf", zip, "-C", staging, "pocketbase.exe"], { windowsHide: true });
+    const candidate = path.join(staging, "pocketbase.exe");
+    if (!await matchesPocketBaseRelease(candidate)) throw new Error("Ejecutable PocketBase incorrecto.");
+    await rename(candidate, executable);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
 }
 
 await mkdir(destination, { recursive: true });
-if (await alreadyPrepared()) {
-  console.log(`PocketBase ${VERSION} ya esta preparado en ${executablePath}`);
-  process.exit(0);
-}
-
-console.log(`Descargando checksums oficiales de PocketBase ${VERSION}...`);
-const checksums = (await download(`${RELEASE_ROOT}/checksums.txt`)).toString("utf8");
-const checksumLine = checksums.split(/\r?\n/).find((line) => line.trim().endsWith(ARCHIVE));
-if (!checksumLine) throw new Error(`El archivo oficial no contiene el checksum de ${ARCHIVE}.`);
-const expected = checksumLine.trim().split(/\s+/)[0].toLowerCase();
-if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error("El checksum oficial no tiene formato SHA-256 valido.");
-
-console.log(`Descargando ${ARCHIVE}...`);
-const archive = await download(`${RELEASE_ROOT}/${ARCHIVE}`);
-const actual = sha256(archive);
-if (actual !== expected) throw new Error(`Checksum invalido para ${ARCHIVE}: esperado ${expected}, recibido ${actual}`);
-
-await writeFile(archivePath, archive);
-await rm(executablePath, { force: true });
-await extractArchive(archivePath, destination);
-if (!existsSync(executablePath)) throw new Error("La extraccion no genero pocketbase.exe.");
-await writeFile(markerPath, `${JSON.stringify({ version: VERSION, archive: ARCHIVE, sha256: actual }, null, 2)}\n`);
-await rm(archivePath, { force: true });
-console.log(`PocketBase ${VERSION} preparado y verificado (${actual}).`);
+const prepared = await matchesPocketBaseRelease(executable).catch((error) => {
+  if (error.code === "ENOENT") return false;
+  throw error;
+});
+if (!prepared) await download();
+const marker = { version, archive, sha256: archiveSha256 };
+await writeFile(path.join(destination, ".prepared-version.json"), JSON.stringify(marker, null, 2) + "\n");
+console.log(`PocketBase ${version} verificado (${prepared ? "caché" : "descarga"}).`);
