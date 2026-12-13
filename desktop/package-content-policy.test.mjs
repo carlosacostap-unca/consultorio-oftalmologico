@@ -14,6 +14,7 @@ import {
 test("acepta la estructura mínima de runtime y recursos PocketBase permitidos", async (t) => {
   const fixture = await createPackageFixture(t);
   const result = await verifyDesktopPackageResources(fixture.resources, {
+    matchesRelease: async () => true,
     asarEntries: () => ["/desktop/main.mjs", "/node_modules/caniuse-lite/data/agents.js"],
   });
   assert.ok(result.inspectedEntries > 0);
@@ -147,3 +148,12 @@ function file(target) {
 function directory(target) {
   return { path: target, kind: "directory", source: "filesystem" };
 }
+
+
+test("rechaza un ejecutable PocketBase sustituido aunque la estructura sea válida", async (t) => {
+  const fixture = await createPackageFixture(t);
+  await assert.rejects(
+    verifyDesktopPackageResources(fixture.resources, { asarEntries: () => [] }),
+    { code: "invalid_pocketbase_binary" },
+  );
+});

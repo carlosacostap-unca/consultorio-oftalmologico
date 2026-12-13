@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import path from "node:path";
+import { matchesPocketBaseRelease } from "./pocketbase-release.mjs";
 import { readdir } from "node:fs/promises";
 
 const require = createRequire(import.meta.url);
@@ -100,6 +101,7 @@ export function findPackageContentViolations(entries) {
 
 export async function verifyDesktopPackageResources(resourcesRoot, {
   asarEntries = inspectAsarEntries,
+  matchesRelease = matchesPocketBaseRelease,
 } = {}) {
   const absoluteRoot = path.resolve(resourcesRoot);
   const filesystemEntries = await collectFilesystemEntries(absoluteRoot);
@@ -146,6 +148,9 @@ export async function verifyDesktopPackageResources(resourcesRoot, {
       `El paquete contiene material prohibido (${summary}).`,
       violations,
     );
+  }
+  if (!await matchesRelease(path.join(absoluteRoot, "pocketbase", "pocketbase.exe"))) {
+    throw new DesktopPackageContentError("invalid_pocketbase_binary", "La huella del ejecutable PocketBase no coincide con la versión aprobada.");
   }
   return { resourcesRoot: absoluteRoot, inspectedEntries: entries.length };
 }
