@@ -38,11 +38,12 @@ interface DbfField {
 export function loadDatomedConsultasByFicha(ficha: string, dbfPath = path.join(process.cwd(), "data", "DATOMED.DBF")) {
   const normalizedFicha = normalizeFicha(ficha);
   if (!normalizedFicha) return [];
-  if (!fs.existsSync(dbfPath)) {
+  // next.config.ts incluye el DBF del servidor. Las rutas externas se resuelven en ejecución.
+  if (!fs.existsSync(/* turbopackIgnore: true */ dbfPath)) {
     throw new Error(`No se encontro el DBF: ${dbfPath}`);
   }
 
-  const buffer = fs.readFileSync(dbfPath);
+  const buffer = fs.readFileSync(/* turbopackIgnore: true */ dbfPath);
   const recordCount = buffer.readUInt32LE(4);
   const headerLength = buffer.readUInt16LE(8);
   const recordLength = buffer.readUInt16LE(10);
