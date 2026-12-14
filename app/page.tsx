@@ -13,6 +13,7 @@ import {
   setActiveRole,
 } from "@/lib/active-role";
 import { pb } from "@/lib/pocketbase";
+import { clearInvalidWebSession, clearRejectedWebSession } from "@/lib/web-session";
 import { desktopLoginWithPassword, loadDesktopActivation } from "@/lib/desktop-sync/client";
 import type { UserRole } from "@/lib/permissions";
 import type { AppUser } from "@/lib/types";
@@ -170,7 +171,7 @@ export default function Home() {
   useEffect(() => {
     setIsMounted(true);
 
-    const loadUser = async (record: AppUser | null) => {
+    const loadUser = async (token: string, record: AppUser | null) => {
       if (!pb.authStore.isValid || !record?.id) {
         setUser(null);
         setCurrentActiveRole(null);
@@ -179,6 +180,7 @@ export default function Home() {
 
       try {
         const freshUser = await pb.collection("users").getOne<AppUser>(record.id, { requestKey: null });
+        if (pb.authStore.token !== token) return;
         const storedRole = getValidStoredActiveRole(freshUser);
         const resolvedRole = storedRole || resolveActiveRole(freshUser, ["secretaria"]);
 
@@ -189,6 +191,8 @@ export default function Home() {
           setActiveRole(freshUser.id, resolvedRole);
         }
       } catch (error) {
+        if (pb.authStore.token !== token) return;
+        if (!window.consultorioDesktop && clearRejectedWebSession(pb.authStore, token, error)) return;
         console.error("Error al cargar usuario autenticado:", error);
         const storedRole = getValidStoredActiveRole(record);
         const resolvedRole = storedRole || resolveActiveRole(record, ["secretaria"]);
@@ -202,8 +206,8 @@ export default function Home() {
       }
     };
 
-    const unsubscribe = pb.authStore.onChange((_token, record) => {
-      loadUser(record as AppUser | null);
+    const unsubscribe = pb.authStore.onChange((token, record) => {
+      loadUser(token, record as AppUser | null);
     }, true);
 
     const handleActiveRoleChange = () => {
@@ -227,6 +231,7 @@ export default function Home() {
     setPasswordSetupError("");
 
     try {
+      if (!window.consultorioDesktop) clearInvalidWebSession(pb.authStore);
       await pb.collection("users").authWithOAuth2({ provider: "google" });
     } catch (error) {
       console.error("Error al iniciar sesion con Google:", error);
@@ -243,6 +248,7 @@ export default function Home() {
     setPasswordSetupError("");
 
     try {
+      if (!window.consultorioDesktop) clearInvalidWebSession(pb.authStore);
       const login = window.consultorioDesktop
         ? await desktopLoginWithPassword(emailLogin.trim(), passwordLogin)
         : { authData: await pb.collection("users").authWithPassword(emailLogin.trim(), passwordLogin), offline: false };
